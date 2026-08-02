@@ -1,5 +1,16 @@
 const Note = require('../models/note.model.js');
 
+const normalizeTags = (tags) => {
+    if (tags === undefined) return [];
+    if (!Array.isArray(tags) || tags.some(tag => typeof tag !== 'string')) return null;
+    return [...new Set(tags.map(tag => tag.trim().toLowerCase()).filter(Boolean))];
+};
+
+const buildNotePayload = (body) => {
+    const tags = normalizeTags(body.tags);
+    return tags === null ? null : { title: body.title || "Untitled Note", content: body.content, tags };
+};
+
 // Create and Save a new Note
 exports.create = (req, res) => {
     // Validate request
@@ -9,14 +20,14 @@ exports.create = (req, res) => {
         });
     }
 
+    const payload = buildNotePayload(req.body);
+    if (!payload) return res.status(400).send({ message: "Tags must be an array of strings" });
+
     // Create a Note
-    const note = new Note({
-        title: req.body.title || "Untitled Note", 
-        content: req.body.content
-    });
+    const note = new Note(payload);
 
     // Save Note in the database
-    note.save()
+    return note.save()
     .then(data => {
         res.send(data);
     }).catch(err => {
@@ -28,7 +39,19 @@ exports.create = (req, res) => {
 
 // Retrieve and return all notes from the database.
 exports.findAll = (req, res) => {
-    Note.find()
+    const { q, tags, sortBy = 'updatedAt', order = 'desc' } = req.query;
+    const allowedSortFields = ['createdAt', 'updatedAt', 'title'];
+    if (!allowedSortFields.includes(sortBy) || !['asc', 'desc'].includes(order)) return res.status(400).send({ message: "Invalid sortBy or order parameter" });
+    const query = {};
+    if (q && q.trim()) {
+        const expression = new RegExp(q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+        query.$or = [{ title: expression }, { content: expression }];
+    }
+    if (tags) {
+        const requestedTags = tags.split(',').map(tag => tag.trim().toLowerCase()).filter(Boolean);
+        if (requestedTags.length) query.tags = { $all: requestedTags };
+    }
+    return Note.find(query).sort({ [sortBy]: order === 'asc' ? 1 : -1 })
     .then(notes => {
         res.send(notes);
     }).catch(err => {
@@ -69,11 +92,11 @@ exports.update = (req, res) => {
         });
     }
 
+    const payload = buildNotePayload(req.body);
+    if (!payload) return res.status(400).send({ message: "Tags must be an array of strings" });
+
     // Find note and update it with the request body
-    Note.findByIdAndUpdate(req.params.noteId, {
-        title: req.body.title || "Untitled Note",
-        content: req.body.content
-    }, {new: true})
+    return Note.findByIdAndUpdate(req.params.noteId, payload, {new: true, runValidators: true})
     .then(note => {
         if(!note) {
             return res.status(404).send({
